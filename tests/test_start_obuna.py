@@ -35,8 +35,13 @@ check(so.manba_nomi("src_<b>") == "b" and so.manba_nomi("src_") == so.manba_nomi
 R = lambda q, n, r=0: {"q": q, "n": n, "r": r}
 check(so.topilmaganlar([R("3 d", 1), R("3d", 2), R("n i", 9), R("aaaa", 5), R("bor", 4, 3)]) == [("3d", 3)], "guruh")
 check(so.topilmaganlar([R("bond", 1), R("Bond", 1, 2)]) == [], "bir marta topilgan — topilmagan emas")
-check("<b>1 xil" in so.taklif_matni([("a<b", 2)]) and "a&lt;b" in so.taklif_matni([("a<b", 2)]), "escape")
-check("topa olishmadi" not in so.taklif_matni([]), "raqam yo'q — son aytilmaydi")
+check("<b>1 xil" in so.holat_matni(5, [("a<b", 2)]) and "a&lt;b" in so.holat_matni(5, [("a<b", 2)]), "escape")
+check("topilmadi" not in so.holat_matni(5), "qidiruv yo'q — son aytilmaydi")
+for d_ in (5, 4, 3):   # faqat O'Z darajasi va KEYINGISI aytiladi
+    m_ = so.holat_matni(d_)
+    check([x for x in so.DARAJA if "(%d-daraja)" % x in m_] == [d_, d_ - 1], "faqat keyingi qadam %d" % d_)
+check(so.inn_ol("INN: 301 234 567") == "301234567" and so.inn_ol("3" * 14) == "3" * 14, "inn")
+check(not so.inn_ol("12345") and not so.inn_ol("abc 301234567") and not so.inn_ol("٣" * 9), "yomon inn")
 check("va yana 2 ta" in so.royxat([(str(i), 1) for i in range(12)]), "kesish")
 check(len(so.xabar_matni([("&" * 60, 9)] * 40)) < 4096, "Telegram chegarasi")
 
@@ -48,7 +53,7 @@ async def baza():
     from app.database import get_pool
     p = await get_pool()
     async with p.acquire() as c:
-        for t in ("hamkor_start_kishi", "hamkor_arizalar", "hamkor_lead_xabar", "users", "shops", "settings",
+        for t in ("hamkor_start_kishi", "hamkor_start_savol", "hamkor_arizalar", "hamkor_lead_xabar", "users", "shops", "settings",
                   "search_logs", "auth_identities", "panel_logins", "seller_tg_link", "web_sessions"):
             await c.execute("DROP TABLE IF EXISTS %s CASCADE" % t)
         await c.execute("""
@@ -113,7 +118,8 @@ async def e2e():
         await db_run("INSERT INTO search_logs(query,results_count,ts) VALUES(?,?,?)", (q, r, int(time.time()) - yosh))
 
     raqam = lambda uid, t: {"contact": {"phone_number": t, "first_name": "A", "user_id": uid}}
-    url = lambda y: [b.url for _a, _c, _t, k in y if hasattr(k, "inline_keyboard") for q in k.inline_keyboard for b in q if b.url]
+    tug = lambda y: [b.text for _a, _c, _t, k in y if hasattr(k, "inline_keyboard") for q in k.inline_keyboard for b in q]
+    gur = lambda y: [t for _n, c, t, _k in y if c == -100]
     K = lambda uid: db_get("SELECT * FROM hamkor_start_kishi WHERE tg_id=?", (uid,))
 
     await qidir("eski implant")
@@ -121,21 +127,48 @@ async def e2e():
 
     # /start: raqam taklifi + do'kon tugmasi; murojaatlar ro'yxatiga TUSHMAYDI, guruh bezovta qilinmaydi
     y = await kel(10, "/start src_instagram")
-    check("Raqamingizni yuboring" in y[0][2] and "eski implant" in y[0][2], "taklif")
+    check("Start (5-daraja)" in y[0][2] and "eski implant" in y[0][2], "daraja")
     check(y[0][3].keyboard[0][0].request_contact, "raqam tugmasi")
-    check(url(y) == [so.LANDING], "do'kon tugmasi")
+    check(tug(y) == ["🔐 Do'konim bor — kirish"], "5-darajada ortiqcha tugma yo'q")
     check(all(c == 10 for _n, c, _t, _k in y), "guruhga xabar yo'q")
     check((await K(10))["manba"] == "instagram", "manba saqlandi")
     await kel(10, "/start")
     check((await K(10))["manba"] == "instagram", "birinchi manba o'zgarmaydi")
 
-    # Savol — hech narsa bosmasdan, chatga yoziladi → guruhga manba bilan
+    # Raqamsiz savol: menejerga KETMAYDI, saqlanadi, raqam so'raladi
     y = await kel(10, "Komissiya <qancha>?")
-    g = [t for _n, c, t, _k in y if c == -100]
-    check(len(g) == 1 and "Komissiya &lt;qancha&gt;?" in g[0] and "Manba: instagram" in g[0], "murojaat manba bilan")
-    check(any(c == 10 and "yuborildi" in t for _n, c, t, _k in y), "tasdiq")
+    check(not gur(y) and "saqlandi" in y[0][2] and y[0][3].keyboard[0][0].request_contact, "raqam so'raladi")
+    check(not await db_all("SELECT id FROM hamkor_arizalar WHERE tg_id=10"), "raqamsiz — ro'yxatda yo'q")
+    ph = lambda i_: dict(photo=[{"file_id": "f%d" % i_, "file_unique_id": "u%d" % i_, "width": 1, "height": 1}], media_group_id="g")
+    check(len(await kel(10, **ph(1))) == 1 and len(await kel(10, **ph(2))) == 0, "albomga bitta javob")
+    # Raqam → saqlangan savollar o'zi ketadi, Comfort
+    y = await kel(10, **raqam(10, "998931112233"))
+    g = gur(y)
+    check(any("Komissiya &lt;qancha&gt;?" in t and "Manba: instagram" in t for t in g), "savol manba bilan ketdi")
+    check(sum(1 for n_, c, _t, _k in y if n_ == "CopyMessage" and c == -100) == 2, "rasmlar ham ketdi")
+    check(not await db_all("SELECT id FROM hamkor_start_savol"), "navbat bo'sh")
+    check(any("menejerga yuborildi" in t for _n, c, t, _k in y if c == 10), "odamga aytildi")
+    check("Comfort (4-daraja)" in y[-1][2] and tug(y)[0].startswith("🏢"), "4-daraja va keyingi qadam")
+    y = await kel(10, "Yana savol")
+    check(len(gur(y)) == 1 and "Yana savol" in gur(y)[0], "endi savol darhol ketadi")
     lead = await db_all("SELECT * FROM hamkor_arizalar WHERE tg_id=10")
-    check(len(lead) == 1 and lead[0]["izoh"] == "Komissiya <qancha>?", "admin ro'yxatida")
+    check(len(lead) == 1 and "Yana savol" in lead[0]["izoh"], "admin ro'yxatida bitta qator")
+
+    # Firma nomi + INN → Biznes
+    await bos(10, "hs_firma")
+    y = await kel(10, "INN shartmi?")
+    check(len(gur(y)) == 1, "savol firma nomi bo'lib yozilmaydi")
+    await kel(10, "Dent <Line> MChJ")
+    y = await kel(10, "1234")
+    check(not gur(y) and "9 ta" in y[0][2], "xato INN")
+    y = await kel(10, "301 234 567")
+    check(len(gur(y)) == 1 and "Dent &lt;Line&gt; MChJ" in gur(y)[0] and "301234567" in gur(y)[0], "guruhga INN")
+    check("Biznes (3-daraja)" in y[-1][2] and "to'lov qabul qilasiz" in y[-1][2], "3-daraja")
+    check(await so.daraja(10) == (3, False), "hisob")
+    check(len(gur(await bos(10, "hs_shartnoma"))) == 1 and not gur(await bos(10, "hs_shartnoma")), "shartnoma so'rovi bir marta")
+    await kel(10, "/start")
+    check("Biznes" in YUB[0][2], "/start darajani ko'rsatadi")
+
     # Menejer guruhda reply qiladi → odamga yetadi
     mid = (await db_get("SELECT msg_id FROM hamkor_lead_xabar WHERE tg_id=10"))["msg_id"]
     y = await kel(77, "Bepul", chat={"id": -100, "type": "supergroup"}, reply_to_message={
@@ -143,9 +176,22 @@ async def e2e():
         "from": {"id": 123456, "is_bot": True, "first_name": "b"}, "text": "x"})
     check(any(c == 10 and "Bepul" in t for _n, c, t, _k in y), "menejer javobi yetdi")
 
-    # Bir vaqtda kelgan ikki xabar — bitta murojaat qatori
-    await asyncio.gather(kel(11, "a savol"), kel(11, "b savol"))
-    check(len(await db_all("SELECT id FROM hamkor_arizalar WHERE tg_id=11")) == 1, "takror qator yo'q")
+    # Bekor qilish va ilgari raqam bergan odam (yangi jadvalda yo'q) — qayta so'ralmaydi
+    await db_run("INSERT INTO hamkor_arizalar(korxona,telefon,manba,tg_id) VALUES('','+998977777777','telegram',11)")
+    y = await kel(11, "salom")
+    check(len(gur(y)) == 1, "eski raqam tanildi")
+    await bos(11, "hs_firma"); await bos(11, "hs_bekor")
+    check(len(gur(await kel(11, "Dent Plus"))) == 1, "bekordan keyin — oddiy savol")
+    # Bir vaqtda kelgan xabarlar — bitta qator
+    await db_run("INSERT INTO hamkor_start_kishi(tg_id,telefon) VALUES(13,'+998900000013')")
+    await asyncio.gather(kel(13, "a"), kel(13, "b"))
+    check(len(await db_all("SELECT id FROM hamkor_arizalar WHERE tg_id=13")) == 1, "takror qator yo'q")
+    # Do'koni bor (saytda o'zi ochgan) — INN'siz ham Biznes
+    await db_run("INSERT INTO users(id,phone,role) VALUES(-5,'998 90 000-00-13','seller')")
+    await db_run("INSERT INTO shops(owner_id,shop_name) VALUES(-5,'M')")
+    check(await so.daraja(13) == (3, True) and tug(await kel(13, "/start"))[0] == "➕ Mahsulot joylash", "do'kon bilan 3")
+    await db_run("UPDATE hamkor_start_kishi SET obuna=0 WHERE tg_id IN (10,11,13)")
+    await kel(14, "/start")
 
     # Raqam: begonaniki rad, o'ziniki — yoziladi, darhol birinchi ro'yxat
     await kel(12, "/start hamkorlik")
@@ -154,9 +200,9 @@ async def e2e():
     y = await kel(12, **raqam(12, "+998901112233"))
     check((await K(12))["telefon"] == "+998901112233", "raqam")
     check(any(c == -100 and "+998901112233" in t and "hamkor.xazdent.uz" in t for _n, c, t, _k in y), "guruhga raqam")
-    check(any(c == 12 and "eski implant" in t for _n, c, t, _k in y) and url(y) == [so.LANDING], "darhol ro'yxat")
+    check(any(c == 12 and "eski implant" in t for _n, c, t, _k in y), "darhol ro'yxat")
     y = await kel(12, "/start")
-    check("Raqamingiz bizda bor" in y[0][2] and not hasattr(y[0][3], "keyboard"), "qayta so'ralmaydi")
+    check("Comfort" in y[0][2] and not hasattr(y[0][3], "keyboard"), "qayta so'ralmaydi")
 
     # Ulangan sotuvchi — bu oqimga tushmaydi
     y = await kel(50, "/start")
@@ -174,7 +220,7 @@ async def e2e():
     check(await so.tekshir(T(18)) == (0, 0), "yangi qidiruv yo'q — xabar yo'q")
     YUB.clear()
     a, b = await so.tekshir(T(12, 23))
-    check((a, b) == (0, 2) and yubor() == [10, 11], "12:00 — raqamsizlarga eslatma")
+    check((a, b) == (0, 1) and yubor() == [14], "12:00 — raqamsizlarga eslatma")
 
     # 🔕 va blok
     await bos(12, "hs_stop")
@@ -186,7 +232,7 @@ async def e2e():
     check(await so.tekshir(T(18, 23)) == (0, 0) and (await K(12))["bloklagan"] == 1, "bloklagan belgilanadi")
     BLOK.clear(); await kel(12, "/start")
     check((await K(12))["bloklagan"] == 0, "qaytsa — ochiladi")
-    y = await bos(10, "hs_raqam")
+    y = await bos(14, "hs_raqam")
     check(any(hasattr(k, "keyboard") for _n, _c, _t, k in y), "raqam tugmasi eslatmadan")
 
     # Do'kon ochdi → asosiy servisdan oladi, bu yerdan ikkinchi marta kelmaydi

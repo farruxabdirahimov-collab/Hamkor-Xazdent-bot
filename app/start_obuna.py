@@ -4,6 +4,8 @@
 Asosiy servisdagi yig'ma xabar (xazdent-bot `app/qidiruv.py`) FAQAT do'kon egalariga
 (`users.role='seller'`) boradi. Bu modul do'koni yo'qlarga:
 
+  • Odamning DARAJASI (5 Start → 1 TOP) faktdan hisoblanadi, botda faqat keyingi qadam aytiladi.
+  • Raqamsiz savol QABUL QILINMAYDI, lekin saqlanadi va raqam kelganda menejerga o'zi ketadi.
   • `/start` bosgan har kim `hamkor_start_kishi` ga yoziladi (manbasi bilan).
   • RAQAM BERGANLAR — 9, 12, 15, 18, 21 da (Toshkent): oxirgi xabardan beri izlangan so'zlar.
   • RAQAM BERMAGANLAR — kuniga bitta (12:00) eslatma: «vrachlar N ta mahsulotni topa olmadi».
@@ -25,14 +27,14 @@ from datetime import datetime, timedelta, timezone
 
 from aiogram import F
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
+from app.config import HAMKOR_URL
 from app.database import db_all, db_get, db_run, get_setting, update_setting
 from app.runtime import bot, router
 
 log = logging.getLogger(__name__)
 
-LANDING = "https://hamkor.xazdent.uz/hamkorlik#ariza"   # «Do'kon ochish» arizasi — sahifaning oxirgi bo'limi
 TOSHKENT = timezone(timedelta(hours=5))
 SOATLAR = (9, 12, 15, 18, 21)       # raqam berganlar (asosiy servis bilan bir xil vaqt)
 ESLATMA_SOAT = 12                   # raqam bermaganlar — kuniga bir marta
@@ -49,7 +51,13 @@ async def jadval():
     await db_run("""CREATE TABLE IF NOT EXISTS hamkor_start_kishi (
         tg_id BIGINT PRIMARY KEY, ism TEXT DEFAULT '', tg_user TEXT DEFAULT '',
         manba TEXT DEFAULT '', telefon TEXT DEFAULT '', obuna INTEGER DEFAULT 1,
-        bloklagan INTEGER DEFAULT 0, created_at BIGINT DEFAULT 0, updated_at BIGINT DEFAULT 0)""")
+        bloklagan INTEGER DEFAULT 0, kutish TEXT DEFAULT '', kutish_ts BIGINT DEFAULT 0,
+        shartnoma_ts BIGINT DEFAULT 0, created_at BIGINT DEFAULT 0, updated_at BIGINT DEFAULT 0)""")
+    await db_run("""CREATE TABLE IF NOT EXISTS hamkor_start_savol (
+        id SERIAL PRIMARY KEY, tg_id BIGINT NOT NULL, msg_id BIGINT NOT NULL,
+        matn TEXT DEFAULT '', created_at BIGINT DEFAULT 0)""")
+    from app.hamkor_lead import _jadval as _lead_jadval
+    await _lead_jadval()              # daraja `hamkor_arizalar` dan ham o'qiydi
     _JADVAL["ok"] = True
 
 
@@ -81,6 +89,10 @@ async def eslab_qol(u, args=None):
         "ON CONFLICT (tg_id) DO UPDATE SET ism=EXCLUDED.ism, tg_user=EXCLUDED.tg_user, bloklagan=0, "
         "updated_at=EXCLUDED.updated_at",
         (int(u.id), (u.full_name or "")[:120], u.username or "", manba_nomi(args), now, now))
+    # Raqamini ilgari (shu jadvaldan oldin) menejerga bergan odamdan qayta so'ralmaydi
+    await db_run(
+        "UPDATE hamkor_start_kishi k SET telefon=a.telefon FROM hamkor_arizalar a WHERE k.tg_id=? AND k.telefon='' "
+        "AND a.manba='telegram' AND a.tg_id=k.tg_id AND COALESCE(a.telefon,'')<>''", (int(u.id),))
 
 
 async def raqam_yoz(tgid, tel):
@@ -141,54 +153,173 @@ def royxat(sozlar, top=TOP) -> str:
     return "\n".join(q)
 
 
-# ── Tugmalar va matnlar ──────────────────────────────────────────────────────
-def dokon_tugma():
-    return InlineKeyboardButton(text="🏪 Do'kon ochish", url=LANDING)
+# ── 🪜 Darajalar ─────────────────────────────────────────────────────────────
+# 5 Start → 4 Comfort (raqam) → 3 Biznes (firma nomi + INN YOKI ochilgan do'kon)
+# → 2 Hamkor (shartnoma) → 1 TOP (tahririyat belgilaydi). 2 va 1 — keyingi bosqichda.
+# Daraja USTUNDA SAQLANMAYDI — faktdan hisoblanadi, aks holda eskirib qolardi.
+# ⚠️ Odamga faqat KEYINGI BITTA qadam aytiladi (egasining talabi, 2026-12-22).
+DARAJA = {5: "Start", 4: "Comfort", 3: "Biznes", 2: "Hamkor", 1: "TOP"}
 
 
-def _kb(raqamsiz=False):
-    q = [[dokon_tugma()]]
-    if raqamsiz:
-        q.append([InlineKeyboardButton(text="📱 Raqamimni yuborish", callback_data="hs_raqam")])
-    q.append([InlineKeyboardButton(text="🔕 Kerak emas", callback_data="hs_stop")])
+async def daraja(tgid) -> tuple:
+    """→ (daraja 5|4|3, do'koni bormi). Raqamni Telegram tasdiqlagan — do'kon shu raqam bo'yicha topiladi."""
+    tel = ((await kishi(tgid)) or {}).get("telefon") or ""
+    if not tel:
+        return 5, False
+    dokon = await db_get(
+        "SELECT 1 AS x FROM users u JOIN shops s ON s.owner_id=u.id "
+        "WHERE right(regexp_replace(COALESCE(u.phone,''),'[^0-9]','','g'),9)=? LIMIT 1", (tel[-9:],))
+    if dokon:
+        return 3, True
+    firma = await db_get("SELECT 1 AS x FROM hamkor_arizalar WHERE COALESCE(inn,'')<>'' "
+                         "AND (tg_id=? OR telefon=?) LIMIT 1", (int(tgid), tel))
+    return (3 if firma else 4), False
+
+
+def _b(matn, data):
+    return InlineKeyboardButton(text=matn, callback_data=data)
+
+
+def kabinet_tugma(matn):
+    # Mini App: telefon + SMS bilan o'zi do'kon ochadi yoki mavjudiga kiradi (hamkor.html showNeedLogin)
+    return InlineKeyboardButton(text=matn, web_app=WebAppInfo(url=HAMKOR_URL + "/?kirish=1"))
+
+
+def tugmalar(d, dokon=False, stop=False):
+    """Darajaga mos KEYINGI qadam tugmalari. stop — xabarnoma ostidagi «🔕»."""
+    q = []
+    if d == 5:
+        q.append([_b("📱 Raqamimni ulashish", "hs_raqam")] if stop else [kabinet_tugma("🔐 Do'konim bor — kirish")])
+    elif d == 4:
+        q += [[_b("🏢 Firma nomi va INN yozish", "hs_firma")], [kabinet_tugma("🏪 Do'kon ochish")]]
+    else:
+        q += [[kabinet_tugma("➕ Mahsulot joylash" if dokon else "🏪 Do'kon ochish")],
+              [_b("📄 Shartnoma olish", "hs_shartnoma")]]
+    if stop:
+        q.append([_b("🔕 Kerak emas", "hs_stop")])
     return InlineKeyboardMarkup(inline_keyboard=q)
 
 
-def taklif_matni(sozlar, raqam_bor=False) -> str:
-    """Do'koni yo'q odamga /start javobi. Raqam HAQIQIY qidiruvlardan — bo'lmasa aytilmaydi."""
-    t = ["🤝 <b>XazDent Hamkor</b>", "", "Vrachlar har kuni XazDent'dan stomatologik mahsulot izlaydi."]
-    if sozlar:
-        t += ["Oxirgi 7 kunda <b>%d xil mahsulotni topa olishmadi</b>. Masalan: %s." % (
-            len(sozlar), ", ".join("«%s»" % html.escape(s[:40]) for s, _n in sozlar[:3]))]
-    t.append("")
-    if raqam_bor:
-        t.append("✅ Raqamingiz bizda bor.")
+def holat_matni(d, sozlar=(), dokon=False) -> str:
+    """Odamning darajasi, hozirgi imkoniyati va faqat keyingi bitta qadam."""
+    t = ["🤝 <b>XazDent Hamkor</b>", "", "Darajangiz: <b>%s (%d-daraja)</b>" % (DARAJA[d], d)]
+    if d == 5:
+        t.append("Kuniga 1 ta xabar olasiz: vrachlar izlab, topa olmagan mahsulotlar.")
+        if sozlar:
+            t += ["", "🔎 Oxirgi 7 kunda <b>%d xil mahsulot</b> topilmadi. Masalan: %s." % (
+                len(sozlar), ", ".join("«%s»" % html.escape(s[:40]) for s, _n in sozlar[:3]))]
+        t += ["", "⬆️ <b>Comfort (4-daraja)</b> — menejerga savol berasiz va ro'yxatni kuniga 5 martagacha olasiz.",
+              "Buning uchun raqamingizni ulashing 👇"]
+    elif d == 4:
+        t += ["Savolingizni shu chatga yozing — menejer shu yerda javob beradi.",
+              "", "⬆️ <b>Biznes (3-daraja)</b> — mahsulotlaringizni vrachlarga ko'rsatasiz.",
+              "Buning uchun firma nomi va INN ni yozing yoki do'kon oching 👇"]
     else:
-        t.append("📱 <b>Raqamingizni yuboring</b> — vrachlar nima izlayotganini har 3 soatda shu yerga "
-                 "yozib turamiz. Bepul.")
-    t += ["", "💬 <b>Savolingiz bormi?</b> Shu chatga yozing — menejerimiz shu yerda javob beradi."]
+        t += ["Endi mahsulot joylang — vrachlar sizni topadi." if dokon else "Endi do'kon ochib, mahsulot joylang.",
+              "", "⬆️ <b>Hamkor (2-daraja)</b> — tasdiqlangan do'kon maqomi.",
+              "To'liq shartnoma oling: mijozdan qo'ng'iroq emas, to'g'ridan-to'g'ri to'lov qabul qilasiz 👇"]
     return "\n".join(t)
 
 
 def xabar_matni(sozlar) -> str:
     return ("🔎 <b>Vrachlar XazDent'da izladi, lekin topa olmadi:</b>\n\n" + royxat(sozlar) +
-            "\n\nSizda bormi? Do'kon oching — keyingi safar vrach sizni topadi.\n"
-            "💬 Savolingiz bo'lsa, shu chatga yozing.")
+            "\n\nSizda bormi? Joylab qo'ying — keyingi safar vrach sizni topadi.")
 
 
 def eslatma_matni(sozlar) -> str:
     return ("🔎 Oxirgi 24 soatda vrachlar <b>%d ta mahsulotni topa olmadi</b>:\n\n" % len(sozlar) +
-            royxat(sozlar, 3) + "\n\nSizda bormi? Do'kon oching.\n"
-            "📱 Raqamingizni yuborsangiz, to'liq ro'yxatni har 3 soatda yozib turamiz.")
+            royxat(sozlar, 3) + "\n\n📱 Raqamingizni ulashsangiz, to'liq ro'yxatni olasiz va menejerga savol bera olasiz.")
+
+
+# ── ✋ Raqamsiz savol — yo'qolmaydi, raqam kelganda o'zi ketadi ───────────────
+SAVOL_MAX = 10
+
+
+async def savol_saqla(msg) -> bool:
+    """→ saqlandimi. Bir odamdan ko'pi bilan SAVOL_MAX ta."""
+    await jadval()
+    r = await db_get("SELECT COUNT(*) AS n FROM hamkor_start_savol WHERE tg_id=?", (msg.from_user.id,))
+    if int(r["n"]) >= SAVOL_MAX:
+        return False
+    await db_run("INSERT INTO hamkor_start_savol(tg_id,msg_id,matn,created_at) VALUES(?,?,?,?)",
+                 (msg.from_user.id, msg.message_id, msg.text or "", int(time.time())))
+    return True
+
+
+async def savollar(tgid) -> list:
+    await jadval()
+    return await db_all("SELECT * FROM hamkor_start_savol WHERE tg_id=? ORDER BY id", (int(tgid),)) or []
+
+
+async def savol_ochir(sid):
+    await db_run("DELETE FROM hamkor_start_savol WHERE id=?", (int(sid),))
+
+
+# ── 🏢 Firma nomi va INN: ikki savol ─────────────────────────────────────────
+# Kutish BAZADA (FSM emas): MemoryStorage deploy'da tozalanadi, ulanmagan odamning xabarini esa
+# to'siq (seller_link._faqat_ulangan) state handler'lardan OLDIN ushlaydi.
+KUTISH_MUDDAT = 3600
+
+
+async def kutish_qoy(tgid, nima):
+    await db_run("UPDATE hamkor_start_kishi SET kutish=?, kutish_ts=? WHERE tg_id=?",
+                 (nima, int(time.time()), int(tgid)))
+
+
+def inn_ol(matn) -> str:
+    """9 raqam (STIR) yoki 14 raqam (JShShIR); boshqasi — bo'sh. Orasidagi bo'shliq va «INN» so'zi mumkin."""
+    t = re.sub(r"(?i)\b(inn|stir|jshshir|инн|стир)\b", "", str(matn or ""))
+    t = re.sub(r"[\s:.№#-]+", "", t)
+    return t if re.fullmatch(r"[0-9]{9}|[0-9]{14}", t) else ""
+
+
+def _bekor():
+    return InlineKeyboardMarkup(inline_keyboard=[[_b("Keyinroq", "hs_bekor")]])
+
+
+async def firma_javob(msg, lead) -> bool:
+    """Firma nomi / INN kutilayotgan bo'lsa — javobni oladi. → True: xabar savol EMAS edi."""
+    k = await kishi(msg.from_user.id) or {}
+    if not k.get("kutish") or time.time() - int(k.get("kutish_ts") or 0) > KUTISH_MUDDAT:
+        return False
+    matn = " ".join((msg.text or "").split())
+    if "?" in matn:
+        return False                  # savol yozdi — menejerga ketsin, kutish davom etadi
+    if k["kutish"] == "firma":
+        if not 2 <= len(matn) <= 160:
+            await msg.answer("Firma yoki do'kon nomini matn bilan yozing.", parse_mode=None, reply_markup=_bekor())
+            return True
+        await db_run("UPDATE hamkor_arizalar SET korxona=? WHERE id=?", (matn, int(lead["id"])))
+        await kutish_qoy(msg.from_user.id, "inn")
+        await msg.answer("Endi INN (STIR) ni yozing: 9 ta raqam. YaTT bo'lsangiz, JShShIR — 14 ta raqam.",
+                         parse_mode=None, reply_markup=_bekor())
+        return True
+    inn = inn_ol(matn)
+    if not inn:
+        await msg.answer("INN 9 ta, JShShIR 14 ta raqam bo'ladi. Qayta yozing yoki «Keyinroq» ni bosing.",
+                         parse_mode=None, reply_markup=_bekor())
+        return True
+    await db_run("UPDATE hamkor_arizalar SET inn=?, updated_at=? WHERE id=?", (inn, int(time.time()), int(lead["id"])))
+    await kutish_qoy(msg.from_user.id, "")
+    from app.hamkor_lead import lead_xabarnoma
+    await lead_xabarnoma(msg.from_user, "🏢 <b>Firma nomi va INN yubordi</b> — Biznes (3-daraja)")
+    d, dokon = await daraja(msg.from_user.id)
+    await msg.answer("🎉 Tabriklaymiz!\n\n" + holat_matni(d, dokon=dokon), parse_mode="HTML",
+                     reply_markup=tugmalar(d, dokon))
+    return True
 
 
 # ── Tugmalar ─────────────────────────────────────────────────────────────────
 @router.callback_query(F.data == "hs_raqam")
 async def hs_raqam(call: CallbackQuery):
-    from app.seller_link import _kontakt_kb
     await call.answer()
     await eslab_qol(call.from_user)
-    await bot.send_message(call.from_user.id, "👇 Pastdagi «📱 Raqamimni yuborish» tugmasini bosing.",
+    await _raqam_sora(call.from_user.id)
+
+
+async def _raqam_sora(tg):
+    from app.seller_link import _kontakt_kb
+    await bot.send_message(tg, "👇 Pastdagi «📱 Raqamimni yuborish» tugmasini bosing.",
                            parse_mode=None, reply_markup=_kontakt_kb())
 
 
@@ -205,6 +336,46 @@ async def hs_obuna(call: CallbackQuery):
         call.from_user.id, "🔕 Bu xabarlar endi kelmaydi. Savolingiz bo'lsa, shu chatga yozavering.",
         parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🔔 Qayta yoqish", callback_data="hs_yoq")]]))
+
+
+@router.callback_query(F.data == "hs_firma")
+async def hs_firma(call: CallbackQuery):
+    await call.answer()
+    tg = call.from_user.id
+    await eslab_qol(call.from_user)
+    d, _dokon = await daraja(tg)
+    if d == 5:
+        await _raqam_sora(tg)
+        return
+    await kutish_qoy(tg, "firma")
+    await bot.send_message(tg, "🏢 Firma yoki do'kon nomini yozing.", parse_mode=None, reply_markup=_bekor())
+
+
+@router.callback_query(F.data == "hs_bekor")
+async def hs_bekor(call: CallbackQuery):
+    await call.answer()
+    await eslab_qol(call.from_user)
+    await kutish_qoy(call.from_user.id, "")
+    await bot.send_message(call.from_user.id, "Mayli, keyinroq yozasiz. Savolingiz bo'lsa, shu chatga yozing.",
+                           parse_mode=None)
+
+
+@router.callback_query(F.data == "hs_shartnoma")
+async def hs_shartnoma(call: CallbackQuery):
+    await call.answer()
+    tg = call.from_user.id
+    await eslab_qol(call.from_user)
+    k = await kishi(tg)
+    if not k["telefon"]:
+        await _raqam_sora(tg)
+        return
+    if time.time() - int(k.get("shartnoma_ts") or 0) > 86400:      # qayta bosish guruhni to'ldirmasin
+        from app.hamkor_lead import lead_xabarnoma
+        if not await lead_xabarnoma(call.from_user, "📄 <b>Shartnoma olmoqchi</b> — bog'laning"):
+            await bot.send_message(tg, "⚠️ So'rov hozir yetmadi — birozdan keyin qayta bosing.", parse_mode=None)
+            return
+        await db_run("UPDATE hamkor_start_kishi SET shartnoma_ts=? WHERE tg_id=?", (int(time.time()), tg))
+    await bot.send_message(tg, "✅ So'rovingiz menejerda. U shartnoma bo'yicha siz bilan bog'lanadi.", parse_mode=None)
 
 
 # ── Tarqatish ────────────────────────────────────────────────────────────────
@@ -248,7 +419,7 @@ async def _yubor(tg, matn, kb) -> bool:
 async def _tarqat(raqamli, matn) -> int:
     n = 0
     for tg in await oluvchilar(raqamli):
-        n += 1 if await _yubor(tg, matn, _kb(raqamsiz=not raqamli)) else 0
+        n += 1 if await _yubor(tg, matn, tugmalar(*(await daraja(tg)), stop=True)) else 0
         await asyncio.sleep(0.05)
     return n
 

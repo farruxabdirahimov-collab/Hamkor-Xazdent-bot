@@ -14,7 +14,6 @@ from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
 from app.runtime import bot, dp, router
 from app.config import ADMIN_IDS, WEBAPP_URL, HAMKOR_URL
-from aiogram.types import WebAppInfo
 from app.database import get_user, db_run, db_get, db_all, db_insert
 from app.texts import REGIONS
 from app.keyboards import ik, ib, rk, kb_seller, kb_regions
@@ -67,25 +66,17 @@ async def sotuvchi_menyu(msg, suid, yopildi=False):
 
 
 async def ulanmagan_javob(msg, u=None):
-    """Panelga ulanmagan odam: raqam taklifi, savol berish va do'kon ochish yo'li.
+    """Panelga ulanmagan odam: darajasi va FAQAT keyingi qadam (app/start_obuna.py).
     `u` — tugma bosilganda (u yerda msg.from_user — botning o'zi)."""
     from app import start_obuna as so
     from app.seller_link import _kontakt_kb
     u = u or msg.from_user
-    try:
-        raqam_bor = bool(((await so.kishi(u.id)) or {}).get("telefon"))
-    except Exception as e:
-        log.warning("start: kishi o'qilmadi: %s", e)
-        raqam_bor = False
-    await msg.answer(
-        so.taklif_matni(await so.oxirgi(7), raqam_bor), parse_mode="HTML",
-        reply_markup=ReplyKeyboardRemove() if raqam_bor else _kontakt_kb())
-    await msg.answer(
-        "🏪 Sotishni boshlash uchun ariza qoldiring: do'kon nomi va telefon yetarli.\n"
-        "Do'koningiz bo'lsa, kabinetga login va parol bilan kiring.",
-        parse_mode=None,
-        reply_markup=ik([so.dokon_tugma()],
-                        [ib("🔐 Kabinetga kirish", web_app=WebAppInfo(url=HAMKOR_URL + "/?kirish=1"))]))
+    d, dokon = await so.daraja(u.id)
+    if d == 5:
+        await msg.answer(so.holat_matni(5, await so.oxirgi(7)), parse_mode="HTML", reply_markup=_kontakt_kb())
+        await msg.answer("XazDent'da do'koningiz bo'lsa:", parse_mode=None, reply_markup=so.tugmalar(5))
+        return
+    await msg.answer(so.holat_matni(d, dokon=dokon), parse_mode="HTML", reply_markup=so.tugmalar(d, dokon))
 
 
 async def menyu_yoki_ulash(msg):
