@@ -66,25 +66,26 @@ async def sotuvchi_menyu(msg, suid, yopildi=False):
     await _show_seller_menu(msg, u, suid=suid, yopildi=yopildi)
 
 
-async def ulanmagan_javob(msg):
-    """Telegram akkaunti hech bir sotuvchi paneliga ulanmagan — yo'l-yo'riq."""
+async def ulanmagan_javob(msg, u=None):
+    """Panelga ulanmagan odam: raqam taklifi, savol berish va do'kon ochish yo'li.
+    `u` — tugma bosilganda (u yerda msg.from_user — botning o'zi)."""
+    from app import start_obuna as so
     from app.seller_link import _kontakt_kb
+    u = u or msg.from_user
+    try:
+        raqam_bor = bool(((await so.kishi(u.id)) or {}).get("telefon"))
+    except Exception as e:
+        log.warning("start: kishi o'qilmadi: %s", e)
+        raqam_bor = False
     await msg.answer(
-        "🤝 *XazDent Hamkor* — bu bot faqat XazDent hamkor-sotuvchilari uchun.\n\n"
-        "1️⃣ Sotuvchi paneliga *login va parolingiz* bilan kiring.\n"
-        "2️⃣ Panelda «Telegram botni ulash» tugmasini bosing — shu bot ochiladi "
-        "va raqamingiz tasdiqlanadi.\n\n"
-        "Login va parol administrator tomonidan beriladi.\n\n"
-        "📱 Panelga raqamingiz yozilgan bo'lsa — pastdagi «📱 Raqamimni yuborish» "
-        "tugmasini bosing, bot o'zi ulaydi.",
-        reply_markup=_kontakt_kb(),
-    )
+        so.taklif_matni(await so.oxirgi(7), raqam_bor), parse_mode="HTML",
+        reply_markup=ReplyKeyboardRemove() if raqam_bor else _kontakt_kb())
     await msg.answer(
-        "👇 Panelga kirish:",
-        reply_markup=ik([ib("🔐 Sotuvchi paneliga kirish",
-                            web_app=WebAppInfo(url=HAMKOR_URL + "/"))],
-                        [ib("🤝 Sotuvchi bo'lmoqchiman", "lead_boshla")]),
-    )
+        "🏪 Sotishni boshlash uchun ariza qoldiring: do'kon nomi va telefon yetarli.\n"
+        "Do'koningiz bo'lsa, kabinetga login va parol bilan kiring.",
+        parse_mode=None,
+        reply_markup=ik([so.dokon_tugma()],
+                        [ib("🔐 Kabinetga kirish", web_app=WebAppInfo(url=HAMKOR_URL + "/?kirish=1"))]))
 
 
 async def menyu_yoki_ulash(msg):
@@ -132,6 +133,11 @@ async def cmd_start(msg: Message, state: FSMContext):
             return
     suid = await ulangan_sotuvchi(msg.from_user.id)
     if not suid:
+        from app.start_obuna import eslab_qol
+        try:
+            await eslab_qol(msg.from_user, args)
+        except Exception as e:
+            log.warning("start: odam yozilmadi: %s", e)     # javob baribir ketsin
         await ulanmagan_javob(msg)
         return
     yopildi = await panel_sessiyalarini_yop(suid)
