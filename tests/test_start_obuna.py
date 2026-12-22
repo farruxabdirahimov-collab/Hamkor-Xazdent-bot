@@ -37,7 +37,8 @@ check(so.topilmaganlar([R("3 d", 1), R("3d", 2), R("n i", 9), R("aaaa", 5), R("b
 check(so.topilmaganlar([R("bond", 1), R("Bond", 1, 2)]) == [], "bir marta topilgan — topilmagan emas")
 check("<b>1 xil" in so.holat_matni(5, [("a<b", 2)]) and "a&lt;b" in so.holat_matni(5, [("a<b", 2)]), "escape")
 check("topilmadi" not in so.holat_matni(5), "qidiruv yo'q — son aytilmaydi")
-for d_ in (5, 4, 3):   # faqat O'Z darajasi va KEYINGISI aytiladi
+check("(1-daraja)" in so.holat_matni(1) and "⬆️" not in so.holat_matni(1), "TOP — keyingi qadam yo'q")
+for d_ in (5, 4, 3, 2):   # faqat O'Z darajasi va KEYINGISI aytiladi
     m_ = so.holat_matni(d_)
     check([x for x in so.DARAJA if "(%d-daraja)" % x in m_] == [d_, d_ - 1], "faqat keyingi qadam %d" % d_)
 check(so.inn_ol("INN: 301 234 567") == "301234567" and so.inn_ol("3" * 14) == "3" * 14, "inn")
@@ -189,7 +190,13 @@ async def e2e():
     # Do'koni bor (saytda o'zi ochgan) — INN'siz ham Biznes
     await db_run("INSERT INTO users(id,phone,role) VALUES(-5,'998 90 000-00-13','seller')")
     await db_run("INSERT INTO shops(owner_id,shop_name) VALUES(-5,'M')")
-    check(await so.daraja(13) == (3, True) and tug(await kel(13, "/start"))[0] == "➕ Mahsulot joylash", "do'kon bilan 3")
+    check(await so.daraja(13) == (2, True), "ustunsiz (eski) do'kon — shartnomali")
+    await db_run("ALTER TABLE shops ADD COLUMN sotuvchi_turi TEXT")
+    await db_run("ALTER TABLE shops ADD COLUMN top_hamkor INTEGER DEFAULT 0")
+    await db_run("UPDATE shops SET sotuvchi_turi='mehmon', top_hamkor=1 WHERE owner_id=-5")
+    check(await so.daraja(13) == (3, True) and tug(await kel(13, "/start"))[0] == "➕ Mahsulot joylash", "mehmon — 3")
+    await db_run("UPDATE shops SET sotuvchi_turi='oila' WHERE owner_id=-5")
+    check(await so.daraja(13) == (1, True) and "TOP hamkor (1-daraja)" in (await kel(13, "/start"))[0][2], "TOP — 1")
     await db_run("UPDATE hamkor_start_kishi SET obuna=0 WHERE tg_id IN (10,11,13)")
     await kel(14, "/start")
 
@@ -206,7 +213,7 @@ async def e2e():
 
     # Ulangan sotuvchi — bu oqimga tushmaydi
     y = await kel(50, "/start")
-    check(await K(50) is None and "xush kelibsiz" in y[0][2], "sotuvchi menyusi")
+    check(await K(50) is None and "xush kelibsiz" in y[0][2] and "Hamkor (2-daraja)" in y[0][2], "sotuvchi menyusi")
 
     # Tarqatish
     T = lambda h, d=22: datetime(2026, 12, d, h, 3, tzinfo=so.TOSHKENT)

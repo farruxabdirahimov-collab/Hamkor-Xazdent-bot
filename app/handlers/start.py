@@ -46,9 +46,15 @@ async def _show_seller_menu(msg, u, suid=None, yopildi=False):
     sname = _md(sname)
     izoh = ("🔐 Xavfsizlik uchun panel sessiyalari yopildi — «🏪 Sotuvchi kabineti»ni "
             "ochib *login va parolingiz* bilan kiring.\n\n" if yopildi else "")
+    try:
+        from app.start_obuna import sotuvchi_daraja_matni
+        daraja = _md(await sotuvchi_daraja_matni(uid))
+    except Exception as e:
+        log.warning("menyu: daraja hisoblanmadi: %s", e)     # menyu baribir chiqsin
+        daraja = ""
     await msg.answer(
         f"🏪 *{sname}*\n📍 {_md((u.get('region') if u else '') or '')}\n\n"
-        f"{izoh}"
+        f"{izoh}" + (f"{daraja}\n\n" if daraja else "") +
         f"Sotuvchi paneliga xush kelibsiz! Pastdagi tugmalardan foydalaning 👇",
         reply_markup=kb_seller(lg, uid=uid, webapp_url=WEBAPP_URL),
     )

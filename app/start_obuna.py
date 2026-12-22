@@ -155,22 +155,41 @@ def royxat(sozlar, top=TOP) -> str:
 
 # ── 🪜 Darajalar ─────────────────────────────────────────────────────────────
 # 5 Start → 4 Comfort (raqam) → 3 Biznes (firma nomi + INN YOKI ochilgan do'kon)
-# → 2 Hamkor (shartnoma) → 1 TOP (tahririyat belgilaydi). 2 va 1 — keyingi bosqichda.
+# → 2 Hamkor (shartnoma = XazDent oilasi) → 1 TOP (tahririyat admin panelda belgilaydi).
 # Daraja USTUNDA SAQLANMAYDI — faktdan hisoblanadi, aks holda eskirib qolardi.
 # ⚠️ Odamga faqat KEYINGI BITTA qadam aytiladi (egasining talabi, 2026-12-22).
-DARAJA = {5: "Start", 4: "Comfort", 3: "Biznes", 2: "Hamkor", 1: "TOP"}
+DARAJA = {5: "Start", 4: "Comfort", 3: "Biznes", 2: "Hamkor", 1: "TOP hamkor"}
+
+
+async def _dokon_daraja(shart, qiymat):
+    """Eng yaxshi do'koni bo'yicha 3|2|1, do'kon bo'lmasa None. `sotuvchi_turi` / `top_hamkor` — xazdent-bot
+    ustunlari; to_jsonb orqali o'qiladi: ustun hali yo'q bo'lsa ham so'rov yiqilmaydi."""
+    r = await db_get(
+        "SELECT MIN(CASE WHEN COALESCE(to_jsonb(s)->>'sotuvchi_turi','')='mehmon' THEN 3 "
+        "WHEN to_jsonb(s)->>'top_hamkor'='1' THEN 1 ELSE 2 END) AS d FROM shops s " + shart, (qiymat,))
+    return int(r["d"]) if r and r["d"] else None
+
+
+async def sotuvchi_daraja_matni(uid) -> str:
+    """Panelga ulangan sotuvchi menyusiga: darajasi va keyingi qadam (Markdown'siz oddiy matn)."""
+    d = await _dokon_daraja("WHERE s.owner_id=?", int(uid))
+    if not d:
+        return ""
+    return "🪜 Darajangiz: %s (%d-daraja)\n%s" % (DARAJA[d], d, {
+        3: "⬆️ Hamkor (2-daraja): to'liq shartnoma oling va to'lovlarni saytda qabul qiling.",
+        2: "⬆️ TOP hamkor (1-daraja): eng faol do'konlarni XazDent tahririyati tanlaydi.",
+        1: "Do'koningiz nomi yonida vrachlarga tasdiqlangan belgi ko'rinadi."}[d])
 
 
 async def daraja(tgid) -> tuple:
-    """→ (daraja 5|4|3, do'koni bormi). Raqamni Telegram tasdiqlagan — do'kon shu raqam bo'yicha topiladi."""
+    """→ (daraja 5..1, do'koni bormi). Raqamni Telegram tasdiqlagan — do'kon shu raqam bo'yicha topiladi."""
     tel = ((await kishi(tgid)) or {}).get("telefon") or ""
     if not tel:
         return 5, False
-    dokon = await db_get(
-        "SELECT 1 AS x FROM users u JOIN shops s ON s.owner_id=u.id "
-        "WHERE right(regexp_replace(COALESCE(u.phone,''),'[^0-9]','','g'),9)=? LIMIT 1", (tel[-9:],))
-    if dokon:
-        return 3, True
+    d = await _dokon_daraja("JOIN users u ON u.id=s.owner_id "
+                            "WHERE right(regexp_replace(COALESCE(u.phone,''),'[^0-9]','','g'),9)=?", tel[-9:])
+    if d:
+        return d, True
     firma = await db_get("SELECT 1 AS x FROM hamkor_arizalar WHERE COALESCE(inn,'')<>'' "
                          "AND (tg_id=? OR telefon=?) LIMIT 1", (int(tgid), tel))
     return (3 if firma else 4), False
@@ -192,6 +211,8 @@ def tugmalar(d, dokon=False, stop=False):
         q.append([_b("📱 Raqamimni ulashish", "hs_raqam")] if stop else [kabinet_tugma("🔐 Do'konim bor — kirish")])
     elif d == 4:
         q += [[_b("🏢 Firma nomi va INN yozish", "hs_firma")], [kabinet_tugma("🏪 Do'kon ochish")]]
+    elif d < 3:
+        q.append([kabinet_tugma("🏪 Kabinetga kirish")])
     else:
         q += [[kabinet_tugma("➕ Mahsulot joylash" if dokon else "🏪 Do'kon ochish")],
               [_b("📄 Shartnoma olish", "hs_shartnoma")]]
@@ -214,6 +235,12 @@ def holat_matni(d, sozlar=(), dokon=False) -> str:
         t += ["Savolingizni shu chatga yozing — menejer shu yerda javob beradi.",
               "", "⬆️ <b>Biznes (3-daraja)</b> — mahsulotlaringizni vrachlarga ko'rsatasiz.",
               "Buning uchun firma nomi va INN ni yozing yoki do'kon oching 👇"]
+    elif d == 2:
+        t += ["Shartnomangiz bor: buyurtma va to'lovlar saytda.",
+              "", "⬆️ <b>TOP hamkor (1-daraja)</b> — eng faol do'konlarni XazDent tahririyati tanlaydi.",
+              "Mahsulotlaringiz, narx va qoldiq yangi tursin 👇"]
+    elif d == 1:
+        t += ["Do'koningiz nomi yonida vrachlarga tasdiqlangan belgi ko'rinadi. Rahmat!"]
     else:
         t += ["Endi mahsulot joylang — vrachlar sizni topadi." if dokon else "Endi do'kon ochib, mahsulot joylang.",
               "", "⬆️ <b>Hamkor (2-daraja)</b> — tasdiqlangan do'kon maqomi.",
