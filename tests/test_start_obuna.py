@@ -58,7 +58,7 @@ async def baza():
                   "search_logs", "auth_identities", "panel_logins", "seller_tg_link", "web_sessions"):
             await c.execute("DROP TABLE IF EXISTS %s CASCADE" % t)
         await c.execute("""
-          CREATE TABLE users(id BIGINT PRIMARY KEY, phone TEXT, role TEXT, full_name TEXT, clinic_name TEXT, region TEXT, lang TEXT);
+          CREATE TABLE users(id BIGINT PRIMARY KEY, phone TEXT, role TEXT, full_name TEXT, clinic_name TEXT, region TEXT, lang TEXT, phone_verified INT DEFAULT 1);
           CREATE TABLE shops(id SERIAL PRIMARY KEY, owner_id BIGINT, shop_name TEXT);
           CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE search_logs(id SERIAL PRIMARY KEY, query TEXT, results_count INT, aniq INT DEFAULT 1, rasm_url TEXT, ts BIGINT);
