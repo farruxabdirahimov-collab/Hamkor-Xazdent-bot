@@ -61,6 +61,9 @@ async def main():
     except Exception as _se:
         log.error(f"stage tekshiruvi xato: {_se}")
     dp.include_router(router)
+    # 📣 Do'koni yo'qlarga «vrachlar izladi» xabarnomasi (havola saqlanadi — vazifa yig'ishtirilmasin)
+    from app.start_obuna import loop as _so_loop
+    _so_vazifa = asyncio.create_task(_so_loop())  # noqa: F841
     # hamkor.xazdent.uz uchun web-proxy (port 8080) — sotuvchi botga parallel
     try:
         from proxy import start_web
