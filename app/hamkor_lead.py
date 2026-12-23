@@ -4,6 +4,10 @@
 Landingda telefon raqam YO'Q (ega talabi, 2026-10-09): «Telegram'da savol berish»
 havolasi shu botni `/start hamkorlik` bilan ochadi.
 
+2026-12-22 dan murojaat uchun shu havola SHART EMAS: panelga ulanmagan HAR KIM shu chatga
+yozsa — murojaat bo'lib tushadi (AVVAL raqam so'raladi, xabar saqlanib turadi), MANBASI bilan
+(app/start_obuna.py: sayt / bot / `src_<reklama>`). /start'ning o'zi ro'yxatga yozilmaydi.
+
   • Odam yozgan har bir xabar (matn, rasm, fayl, raqam) «XazDent shartnoma»
     guruhiga (`settings.hamkor_ariza_chat_id`) nusxalanadi; guruh bog'lanmagan
     bo'lsa — ADMIN_IDS ga shaxsiy xabar.
@@ -14,17 +18,17 @@ havolasi shu botni `/start hamkorlik` bilan ochadi.
 
 Panelga ULANGAN sotuvchilarga tegmaydi: ular odatdagi menyuni ko'radi.
 """
+import asyncio
 import html
 import logging
 import time
+from types import SimpleNamespace
 
 from aiogram import F
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
-                           KeyboardButton, Message, ReactionTypeEmoji,
-                           ReplyKeyboardMarkup, ReplyKeyboardRemove)
+from aiogram.types import CallbackQuery, Message, ReactionTypeEmoji, ReplyKeyboardRemove
 
 from app.config import ADMIN_IDS
 from app.database import db_all, db_get, db_insert, db_run, get_setting
@@ -32,11 +36,12 @@ from app.runtime import bot, router
 
 log = logging.getLogger(__name__)
 ARIZA = "hamkor_ariza_chat_id"
-LANDING = "https://hamkor.xazdent.uz/hamkorlik#ariza"
 DEEP = "hamkorlik"
 _JADVAL = {"ok": False}
 _TASDIQ = {}            # tg_id → oxirgi «yuborildi» javobi vaqti (har xabarga emas)
 TASDIQ_ORALIQ = 600
+_ALBOM = {}             # tg_id → oxirgi albom (raqamsiz savolga bitta javob)
+_QULF = asyncio.Lock()     # albom (bir nechta rasm) birdan kelsa — bitta odamga bitta qator
 
 
 async def _jadval():
@@ -83,6 +88,11 @@ async def _lead(tgid):
 
 async def _lead_ol(u):
     """→ (qator, yangimi). Bitta odamga bitta qator."""
+    async with _QULF:
+        return await _lead_ol_ich(u)
+
+
+async def _lead_ol_ich(u):
     r = await _lead(u.id)
     now = int(time.time())
     if r:
@@ -96,22 +106,28 @@ async def _lead_ol(u):
     return await db_get("SELECT * FROM hamkor_arizalar WHERE id=?", (int(aid),)), True
 
 
-def _kim(r, u=None):
-    ism = (r["ism"] if r else "") or (u.full_name if u else "") or "—"
+def _kim(r, manba=""):
+    ism = (r["ism"] if r else "") or "—"
     s = "👤 <b>%s</b>" % _e(ism)
-    un = (r["tg_user"] if r else "") or (u.username if u else "")
+    un = r["tg_user"] if r else ""
     if un:
         s += " · @%s" % _e(un)
     s += " · <code>#L%d</code>" % int(r["id"])
+    if r and (r["korxona"] or r["inn"]):
+        s += "\n🏢 %s · INN <code>%s</code>" % (_e(r["korxona"] or "—"), _e(r["inn"] or "—"))
     if r and r["telefon"]:
         s += "\n📞 %s" % _e(r["telefon"])
+    if manba:
+        s += "\n📍 Manba: %s" % _e(manba)
     return s
 
 
 async def _guruhga(r, sarlavha, matn="", nusxa_msg=None):
     """Guruhga (yoki adminlarga) yuboradi va har bir xabarni odamga bog'laydi."""
     tgid = int(r["tg_id"])
-    qism = [sarlavha, _kim(r)]
+    from app.start_obuna import kishi
+    k = await kishi(tgid) or {}
+    qism = [sarlavha, _kim(r, k.get("manba") or "")]
     if matn:
         qism += ["", _e(matn)[:3500]]
     qism += ["", "<i>↩️ Javob berish uchun shu xabarga reply qiling — bot uni yetkazadi.</i>"]
@@ -134,24 +150,12 @@ async def _guruhga(r, sarlavha, matn="", nusxa_msg=None):
     return ok
 
 
-def _kontakt_kb():
-    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📱 Raqamimni yuborish", request_contact=True)]],
-                               resize_keyboard=True, one_time_keyboard=True)
-
-
-async def _salom(msg_yoki_call_msg, u):
+async def _salom(chat_msg, u):
     r, yangi = await _lead_ol(u)
-    await msg_yoki_call_msg.answer(
-        "🤝 <b>XazDent'da sotuvchi bo'lish</b>\n\n"
-        "Assalomu alaykum! Savolingizni shu yerga yozing — menejerimiz <b>shu chatda</b> javob beradi.\n\n"
-        "Qo'ng'iroq qilishimizni xohlasangiz — pastdagi tugma bilan raqamingizni yuboring 👇",
-        parse_mode="HTML", reply_markup=_kontakt_kb())
-    await msg_yoki_call_msg.answer(
-        "To'liq ariza (korxona, INN) — saytda, 2 daqiqa:", parse_mode=None,
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="📝 Ariza qoldirish", url=LANDING)]]))
+    from app.handlers.start import ulanmagan_javob
+    await ulanmagan_javob(chat_msg, u)
     if yangi:
-        await _guruhga(r, "🆕 <b>Yangi potensial sotuvchi</b> — Telegram (hamkor.xazdent.uz)")
+        await _guruhga(r, "🆕 <b>Yangi potensial sotuvchi</b>")
     log.info("lead: tg=%s ochdi (yangi=%s)", u.id, yangi)
 
 
@@ -163,14 +167,18 @@ async def lead_start(msg: Message, command: CommandObject, state: FSMContext):
     if await _ulangan(msg.from_user.id):
         raise SkipHandler          # ulangan sotuvchi — odatdagi /start
     await state.clear()
+    from app.start_obuna import eslab_qol
+    await eslab_qol(msg.from_user, DEEP)
     await _salom(msg, msg.from_user)
 
 
-# ── ulanmagan_javob dagi «🤝 Sotuvchi bo'lmoqchiman» ────────────────────────
+# ── Eski xabarlardagi «🤝 Sotuvchi bo'lmoqchiman» tugmasi (endi chizilmaydi) ──
 @router.callback_query(F.data == "lead_boshla")
 async def lead_boshla(call: CallbackQuery, state: FSMContext):
     await call.answer()
     await state.clear()
+    from app.start_obuna import eslab_qol
+    await eslab_qol(call.from_user)
     await _salom(call.message, call.from_user)
 
 
@@ -212,34 +220,72 @@ async def lead_javob(msg: Message):
 # ── seller_link.raqam_bilan_ulash / start.menyu_yoki_ulash chaqiradi ────────
 async def lead_raqam(msg, raqam):
     """Ulanmagan odam o'z raqamini yubordi va u hech bir sotuvchiga tegishli emas.
-    Lead bo'lsa — raqamini yozib, guruhga yuboradi. → True agar ishlangan bo'lsa."""
-    r = await _lead(msg.from_user.id)
-    if not r:
-        return False
+    Raqamini yozadi, xabarnomani yoqadi va guruhga yuboradi. → True."""
+    from app import start_obuna as so
+    await so.eslab_qol(msg.from_user)
+    r, _yangi = await _lead_ol(msg.from_user)
     tel = "+" + str(raqam).lstrip("+")
     await db_run("UPDATE hamkor_arizalar SET telefon=?, updated_at=? WHERE id=?",
                  (tel, int(time.time()), int(r["id"])))
     r = await db_get("SELECT * FROM hamkor_arizalar WHERE id=?", (int(r["id"]),))
+    await so.raqam_yoz(msg.from_user.id, tel)
     await _guruhga(r, "📞 <b>Potensial sotuvchi raqamini yubordi</b> — qo'ng'iroq qiling")
-    await msg.answer("✅ Rahmat! Menejerimiz tez orada <b>%s</b> raqamiga qo'ng'iroq qiladi.\n\n"
-                     "Savolingiz bo'lsa — shu yerga yozing." % _e(tel),
-                     parse_mode="HTML", reply_markup=ReplyKeyboardRemove())
+    # Raqam kutib turgan savollar menejerga o'zi ketadi — odam qayta yozmaydi
+    ketdi = 0
+    for q in await so.savollar(msg.from_user.id):
+        if await _savol_yubor(r, q["matn"], None if q["matn"] else SimpleNamespace(
+                chat=SimpleNamespace(id=msg.from_user.id), message_id=int(q["msg_id"]))):
+            await so.savol_ochir(q["id"])
+            ketdi += 1
+    d, dokon = await so.daraja(msg.from_user.id)
+    await msg.answer("✅ Rahmat! <b>%s</b> yozib qo'yildi.%s" % (
+        _e(tel), "\n💬 Savolingiz menejerga yuborildi, javob shu chatga keladi." if ketdi else ""),
+        parse_mode="HTML", reply_markup=ReplyKeyboardRemove())
+    sozlar = await so.oxirgi(7)
+    if sozlar:                        # va'da qilingan ro'yxat navbatdagi soatni kutmaydi
+        await msg.answer("🔎 <b>Oxirgi 7 kunda vrachlar topa olmadi:</b>\n\n" + so.royxat(sozlar), parse_mode="HTML")
+    await msg.answer(so.holat_matni(d, dokon=dokon), parse_mode="HTML", reply_markup=so.tugmalar(d, dokon))
     return True
 
 
-async def lead_xabar(msg):
-    """Ulanmagan odamning oddiy xabari. Lead bo'lsa — guruhga. → True agar ishlangan."""
-    if msg.chat.type != "private" or (msg.text or "").startswith("/"):
-        return False
-    r = await _lead(msg.from_user.id)
-    if not r:
-        return False
-    matn = (msg.text or "").strip()
-    nusxa = None if msg.text else msg
+async def lead_xabarnoma(u, sarlavha):
+    """Darajadagi harakat (INN yubordi, shartnoma so'radi) — guruhga, odam ma'lumoti bilan."""
+    r, _yangi = await _lead_ol(u)
+    r = await db_get("SELECT * FROM hamkor_arizalar WHERE id=?", (int(r["id"]),))
+    return await _guruhga(r, sarlavha)
+
+
+async def _savol_yubor(r, matn, nusxa):
     await db_run("UPDATE hamkor_arizalar SET xabar_soni=COALESCE(xabar_soni,0)+1, updated_at=?, "
                  "izoh=LEFT(CASE WHEN COALESCE(izoh,'')='' THEN ? ELSE izoh || E'\\n' || ? END, 2000) WHERE id=?",
                  (int(time.time()), matn or "[media]", matn or "[media]", int(r["id"])))
-    ok = await _guruhga(r, "💬 <b>Potensial sotuvchidan savol</b>", matn, nusxa)
+    return await _guruhga(r, "💬 <b>Potensial sotuvchidan murojaat</b>", matn, nusxa)
+
+
+async def lead_xabar(msg):
+    """Ulanmagan odamning oddiy xabari — murojaat, guruhga ketadi. → True agar ishlangan."""
+    if msg.chat.type != "private" or (msg.text or "").startswith("/"):
+        return False
+    if msg.from_user.id in ADMIN_IDS and not await _lead(msg.from_user.id):
+        return False               # admin botga shunchaki yozsa — murojaat emas
+    from app import start_obuna as so
+    await so.eslab_qol(msg.from_user)
+    if not (await so.kishi(msg.from_user.id))["telefon"]:
+        saqlandi = await so.savol_saqla(msg)
+        albom = msg.media_group_id
+        if albom and _ALBOM.get(msg.from_user.id) == albom:
+            return True               # albomning har rasmiga alohida javob berilmaydi
+        _ALBOM[msg.from_user.id] = albom
+        from app.seller_link import _kontakt_kb
+        await msg.answer(("✋ Xabaringiz saqlandi. " if saqlandi else "") +
+                         "Menejer javob berishi uchun raqamingizni ulashing 👇" +
+                         ("\n\nRaqam kelishi bilan xabaringiz menejerga o'zi ketadi, qayta yozish shart emas."
+                          if saqlandi else ""), parse_mode=None, reply_markup=_kontakt_kb())
+        return True
+    r, _yangi = await _lead_ol(msg.from_user)
+    if await so.firma_javob(msg, r):
+        return True
+    ok = await _savol_yubor(r, (msg.text or "").strip(), None if msg.text else msg)
     now = time.time()
     if not ok:
         await msg.answer("⚠️ Xabar hozir yetmadi — birozdan keyin qayta yozing.", parse_mode=None)

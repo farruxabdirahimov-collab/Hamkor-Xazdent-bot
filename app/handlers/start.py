@@ -14,7 +14,6 @@ from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
 from app.runtime import bot, dp, router
 from app.config import ADMIN_IDS, WEBAPP_URL, HAMKOR_URL
-from aiogram.types import WebAppInfo
 from app.database import get_user, db_run, db_get, db_all, db_insert
 from app.texts import REGIONS
 from app.keyboards import ik, ib, rk, kb_seller, kb_regions
@@ -47,9 +46,15 @@ async def _show_seller_menu(msg, u, suid=None, yopildi=False):
     sname = _md(sname)
     izoh = ("🔐 Xavfsizlik uchun panel sessiyalari yopildi — «🏪 Sotuvchi kabineti»ni "
             "ochib *login va parolingiz* bilan kiring.\n\n" if yopildi else "")
+    try:
+        from app.start_obuna import sotuvchi_daraja_matni
+        daraja = _md(await sotuvchi_daraja_matni(uid))
+    except Exception as e:
+        log.warning("menyu: daraja hisoblanmadi: %s", e)     # menyu baribir chiqsin
+        daraja = ""
     await msg.answer(
         f"🏪 *{sname}*\n📍 {_md((u.get('region') if u else '') or '')}\n\n"
-        f"{izoh}"
+        f"{izoh}" + (f"{daraja}\n\n" if daraja else "") +
         f"Sotuvchi paneliga xush kelibsiz! Pastdagi tugmalardan foydalaning 👇",
         reply_markup=kb_seller(lg, uid=uid, webapp_url=WEBAPP_URL),
     )
@@ -66,25 +71,18 @@ async def sotuvchi_menyu(msg, suid, yopildi=False):
     await _show_seller_menu(msg, u, suid=suid, yopildi=yopildi)
 
 
-async def ulanmagan_javob(msg):
-    """Telegram akkaunti hech bir sotuvchi paneliga ulanmagan — yo'l-yo'riq."""
+async def ulanmagan_javob(msg, u=None):
+    """Panelga ulanmagan odam: darajasi va FAQAT keyingi qadam (app/start_obuna.py).
+    `u` — tugma bosilganda (u yerda msg.from_user — botning o'zi)."""
+    from app import start_obuna as so
     from app.seller_link import _kontakt_kb
-    await msg.answer(
-        "🤝 *XazDent Hamkor* — bu bot faqat XazDent hamkor-sotuvchilari uchun.\n\n"
-        "1️⃣ Sotuvchi paneliga *login va parolingiz* bilan kiring.\n"
-        "2️⃣ Panelda «Telegram botni ulash» tugmasini bosing — shu bot ochiladi "
-        "va raqamingiz tasdiqlanadi.\n\n"
-        "Login va parol administrator tomonidan beriladi.\n\n"
-        "📱 Panelga raqamingiz yozilgan bo'lsa — pastdagi «📱 Raqamimni yuborish» "
-        "tugmasini bosing, bot o'zi ulaydi.",
-        reply_markup=_kontakt_kb(),
-    )
-    await msg.answer(
-        "👇 Panelga kirish:",
-        reply_markup=ik([ib("🔐 Sotuvchi paneliga kirish",
-                            web_app=WebAppInfo(url=HAMKOR_URL + "/"))],
-                        [ib("🤝 Sotuvchi bo'lmoqchiman", "lead_boshla")]),
-    )
+    u = u or msg.from_user
+    d, dokon = await so.daraja(u.id)
+    if d == 5:
+        await msg.answer(so.holat_matni(5, await so.oxirgi(7)), parse_mode="HTML", reply_markup=_kontakt_kb())
+        await msg.answer("XazDent'da do'koningiz bo'lsa:", parse_mode=None, reply_markup=so.tugmalar(5))
+        return
+    await msg.answer(so.holat_matni(d, dokon=dokon), parse_mode="HTML", reply_markup=so.tugmalar(d, dokon))
 
 
 async def menyu_yoki_ulash(msg):
@@ -132,6 +130,11 @@ async def cmd_start(msg: Message, state: FSMContext):
             return
     suid = await ulangan_sotuvchi(msg.from_user.id)
     if not suid:
+        from app.start_obuna import eslab_qol
+        try:
+            await eslab_qol(msg.from_user, args)
+        except Exception as e:
+            log.warning("start: odam yozilmadi: %s", e)     # javob baribir ketsin
         await ulanmagan_javob(msg)
         return
     yopildi = await panel_sessiyalarini_yop(suid)

@@ -334,17 +334,9 @@ async def raqam_bilan_ulash(msg: Message):
     mos = sorted({int(r["id"]) for r in (rows or []) if _raqam(r["phone"]) == kelgan})
 
     if not mos:
-        # 🤝 Sotuvchi emas, lekin hamkor.xazdent.uz dan kelgan potensial sotuvchi —
-        # raqami menejerlarga (shartnoma guruhiga) yuboriladi.
+        # 🤝 Hali sotuvchi emas — raqami menejerlarga ketadi va xabarnoma yoqiladi.
         from app.hamkor_lead import lead_raqam
-        if await lead_raqam(msg, kelgan):
-            return
-        await msg.answer(
-            "❌ `+" + kelgan + "` raqami hech bir sotuvchi paneliga yozilmagan.\n\n"
-            "Panelga login/parol bilan kirib, telefon raqamingizni tekshiring "
-            "yoki administratorga murojaat qiling.",
-            reply_markup=ReplyKeyboardRemove())
-        log.info("raqam-ulash: mos sotuvchi yo'q (tg=%s)", tgid)
+        await lead_raqam(msg, kelgan)
         return
     if len(mos) > 1:
         await msg.answer(

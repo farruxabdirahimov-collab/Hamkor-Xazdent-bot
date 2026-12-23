@@ -7,6 +7,7 @@ start eng birinchi (cmd_start + menyu), keyin qolganlari.
 # dan OLDIN ushlashi kerak (aiogram ro'yxat tartibida tekshiradi).
 from app import hamkor_lead  # noqa: F401  🤝 potensial sotuvchilar: /start hamkorlik + guruhdan reply (BIRINCHI)
 from app import seller_link  # noqa: F401  panelni botga ulash
+from app import start_obuna  # noqa: F401  📣 do'koni yo'qlar: raqam, xabarnoma (hs_* tugmalar)
 from app import guruh_kuzatuv  # noqa: F401  👥 guruhlarni eslab qolish + ariza guruhi
 from . import start       # noqa: F401  cmd_start, onboarding, menyu (Buyurtmalar/Yordam)
 from . import seller      # noqa: F401  ehtiyojlar feed, takliflar, do'kon, statistika, mahsulotlar
